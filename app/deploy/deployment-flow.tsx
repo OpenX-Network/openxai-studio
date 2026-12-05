@@ -1,7 +1,7 @@
 'use client'
 
 import crypto from 'crypto'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import Image from 'next/image'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -110,6 +110,16 @@ export default function DeploymentFlow({
   const [deploymentSteps, setDeploymentSteps] =
     useState<DeploymentFlow | null>()
 
+  // Invalidated whenever the dialog is closed so a previous deployment's
+  // pending timers can never advance the UI for a new one.
+  const deploymentRun = useRef(0)
+
+  useEffect(() => {
+    return () => {
+      deploymentRun.current++
+    }
+  }, [])
+
   const { config, provider } = useDeploymentContext()
   const [paymentPeriod, setPaymentPeriod] = useState<string>('monthly')
 
@@ -175,21 +185,27 @@ export default function DeploymentFlow({
     }
   }
 
-  function handleNextStep() {
+  async function handleNextStep() {
     switch (step[0]) {
       case 0:
         if (flowType === 'xnode-current') {
+          const run = ++deploymentRun.current
           setDeploymentSteps(xnodeDeploymentFlow)
           setStep([1, 'xnode-current'])
           try {
-            if (!demoMode) createXNodeDeployment()
-            setTimeout(() => {
-              setActiveDeploymentStep(2)
-              setTimeout(() => {
-                setActiveDeploymentStep(3)
-              }, 3 * 1000)
-            }, 3 * 1000)
+            // Wait for the deployment request itself: an axios rejection is an
+            // async error and would bypass this try/catch if left unawaited.
+            if (!demoMode) await createXNodeDeployment()
+
+            await new Promise((resolve) => setTimeout(resolve, 3 * 1000))
+            if (deploymentRun.current !== run) return
+            setActiveDeploymentStep(2)
+
+            await new Promise((resolve) => setTimeout(resolve, 3 * 1000))
+            if (deploymentRun.current !== run) return
+            setActiveDeploymentStep(3)
           } catch (err) {
+            if (deploymentRun.current !== run) return
             onFlowOpenToggle(false)
             toast({
               title: 'Failed to deploy the Xnode',
@@ -528,6 +544,7 @@ export default function DeploymentFlow({
       setFlowOpen(newVal)
       return
     }
+    deploymentRun.current++
     setFlowOpen(newVal)
     setStep([0, undefined])
     setActiveDeploymentStep(1)
